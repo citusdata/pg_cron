@@ -2051,6 +2051,17 @@ ProcessBgwTaskFeedback(CronTask *task, bool running)
 				}
 			case 'T':
 					break;
+			case 'I':
+				{
+					/* EmptyQueryResponse: the command had no statements */
+					if (CronLogRun)
+						UpdateJobRunDetail(task->runId, NULL, GetCronStatus(CRON_STATUS_SUCCEEDED), "0 rows", NULL, &end_time);
+
+					if (CronLogStatement)
+						ereport(LOG, (errmsg("cron job " INT64_FORMAT " COMMAND completed: 0 rows",
+											 task->jobId)));
+					break;
+				}
 			case 'C':
 				{
 					const char  *tag = pq_getmsgstring(&msg);
@@ -2202,6 +2213,10 @@ ExecuteSqlString(const char *sql)
 	oldcontext = MemoryContextSwitchTo(parsecontext);
 	raw_parsetree_list = pg_parse_query(sql);
 	commands_remaining = list_length(raw_parsetree_list);
+
+	/* An empty command gets an EmptyQueryResponse, as in a regular backend. */
+	if (raw_parsetree_list == NIL)
+		NullCommand(DestRemote);
 	isTopLevel = commands_remaining == 1;
 	MemoryContextSwitchTo(oldcontext);
 
