@@ -2264,6 +2264,22 @@ ExecuteSqlString(const char *sql)
 
 		BeginCommand(commandTag, DestNone);
 
+		/*
+		 * Like a regular backend, apply the current statement_timeout to each
+		 * statement. An earlier statement of the same job may have changed
+		 * it with SET. As in the backend, an already running timer is left
+		 * alone.
+		 */
+		if (StatementTimeout > 0)
+		{
+			if (!get_timeout_active(STATEMENT_TIMEOUT))
+				enable_timeout_after(STATEMENT_TIMEOUT, StatementTimeout);
+		}
+		else if (get_timeout_active(STATEMENT_TIMEOUT))
+		{
+			disable_timeout(STATEMENT_TIMEOUT, false);
+		}
+
 		/* Set up a snapshot if parse analysis/planning will need one. */
 		if (analyze_requires_snapshot(parsetree))
 		{
