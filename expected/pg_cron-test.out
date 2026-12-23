@@ -350,6 +350,45 @@ SELECT jobid, jobname, schedule, command FROM cron.job ORDER BY jobid;
 SELECT cron.schedule('bad-last-dom-job1', '0 11 $foo * *', 'VACUUM FULL');
 ERROR:  invalid schedule: 0 11 $foo * *
 HINT:  Use cron format (e.g. 5 4 * * *), or interval format '[1-59] seconds'
+-- a job whose owner no longer exists does not stop other jobs
+-- (run in the database that the scheduler is connected to)
+SELECT current_database() AS regression_db \gset
+\c postgres
+CREATE EXTENSION pg_cron;
+CREATE USER pgcron_dropped;
+GRANT USAGE ON SCHEMA cron TO pgcron_dropped;
+SET SESSION AUTHORIZATION pgcron_dropped;
+SELECT cron.schedule('dropped-owner-job', '0 11 * * *', 'SELECT 1');
+ schedule 
+----------
+        1
+(1 row)
+
+RESET SESSION AUTHORIZATION;
+REVOKE USAGE ON SCHEMA cron FROM pgcron_dropped;
+DROP USER pgcron_dropped;
+SELECT cron.schedule('other-job', '1 second', 'SELECT 2');
+ schedule 
+----------
+        2
+(1 row)
+
+DO $$
+BEGIN
+  FOR i IN 1..100 LOOP
+    EXIT WHEN EXISTS (SELECT 1 FROM cron.job_run_details WHERE jobid = 2);
+    PERFORM pg_sleep(0.1);
+  END LOOP;
+END;
+$$;
+SELECT count(*) > 0 AS other_job_started FROM cron.job_run_details WHERE jobid = 2;
+ other_job_started 
+-------------------
+ t
+(1 row)
+
+DROP EXTENSION pg_cron;
+\c :regression_db
 -- cleaning
 DROP EXTENSION pg_cron;
 drop user pgcron_cront;
