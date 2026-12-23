@@ -1736,6 +1736,10 @@ ManageCronTask(CronTask *task, TimestampTz currentTime)
 			while ((result = PQgetResult(connection)) != NULL)
 			{
 				GetTaskFeedback(result, task);
+
+				/* PQgetResult never returns NULL while a COPY is in progress */
+				if (task->state == CRON_TASK_ERROR)
+					break;
 			}
 
 			PQfinish(connection);
