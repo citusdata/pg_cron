@@ -957,7 +957,19 @@ TupleToCronJob(TupleDesc tupleDescriptor, HeapTuple heapTuple)
 
 	jobKey = DatumGetInt64(jobId);
 	jobOwner = TextDatumGetCString(userName);
-	jobOwnerId = get_role_oid(jobOwner, false);
+	jobOwnerId = get_role_oid(jobOwner, true);
+	if (!OidIsValid(jobOwnerId))
+	{
+		/*
+		 * The owner was dropped or renamed. Skip over the job, since an error
+		 * here would stop the scheduler and with it all other jobs.
+		 */
+		ereport(WARNING, (errcode(ERRCODE_UNDEFINED_OBJECT),
+						  errmsg("skipping job " INT64_FORMAT " since its owner \"%s\" "
+								 "does not exist", jobKey, jobOwner)));
+		return NULL;
+	}
+
 	if (!EnableSuperuserJobs && superuser_arg(jobOwnerId))
 	{
 		/*
