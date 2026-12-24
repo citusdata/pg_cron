@@ -6,7 +6,7 @@ DATA_built = $(EXTENSION)--1.0.sql
 DATA = $(wildcard $(EXTENSION)--*--*.sql)
 
 REGRESS_OPTS =--temp-config=./pg_cron.conf --temp-instance=./tmp_check
-REGRESS = pg_cron-test 
+REGRESS = pg_cron-test background-worker-test
 
 # compilation configuration
 MODULE_big = $(EXTENSION)
