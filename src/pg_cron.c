@@ -117,6 +117,14 @@
 #include "libpq/pqformat.h"
 #include "utils/builtins.h"
 
+/*
+ * libpq.h needs the Kerberos and OpenSSL headers unless these are undefined.
+ * That changes the layout of Port, which we do not use.
+ */
+#undef ENABLE_GSS
+#undef USE_OPENSSL
+#include "libpq/libpq.h"
+
 
 PG_MODULE_MAGIC;
 
@@ -166,6 +174,8 @@ static void ExecuteSqlString(const char *sql);
 static void GetTaskFeedback(PGresult *result, CronTask *task);
 static void ProcessBgwTaskFeedback(CronTask *task, bool running);
 static void CronNoticeReceiver(void *arg, const PGresult *result);
+static void RedirectMessagesToQueue(dsm_segment *seg, shm_mq_handle *queue);
+static int CronPutMessage(char msgtype, const char *s, size_t len);
 
 static bool jobCanceled(CronTask *task);
 static bool jobStartupTimeout(CronTask *task, TimestampTz currentTime);
@@ -184,6 +194,8 @@ static int CronTaskStartTimeout = 10000; /* maximum connection time */
 static const int MaxWait = 1000; /* maximum time in ms that poll() can block */
 static bool RebootJobsScheduled = false;
 static int RunningTaskCount = 0;
+static PQcommMethods CronCommMethods; /* message functions of a job's worker */
+static int (*QueuePutMessage) (char msgtype, const char *s, size_t len) = NULL;
 static int MaxRunningTasks = 0;
 static int CronLogMinMessages = WARNING;
 static bool UseBackgroundWorkers = false;
@@ -2088,6 +2100,48 @@ ProcessBgwTaskFeedback(CronTask *task, bool running)
 }
 
 /*
+ * RedirectMessagesToQueue sends the protocol messages of this worker to the
+ * given queue, by way of CronPutMessage.
+ */
+static void
+RedirectMessagesToQueue(dsm_segment *seg, shm_mq_handle *queue)
+{
+	pq_redirect_to_shm_mq(seg, queue);
+
+	CronCommMethods = *PqCommMethods;
+	QueuePutMessage = CronCommMethods.putmessage;
+	CronCommMethods.putmessage = CronPutMessage;
+	PqCommMethods = &CronCommMethods;
+}
+
+/*
+ * CronPutMessage writes a message to the queue that the scheduler reads.
+ *
+ * When the queue is full, Postgres waits for space and handles interrupts
+ * meanwhile. A notice from one of our parallel workers can arrive that way. If
+ * Postgres is asked to send it while the first message is still waiting, it
+ * drops the queue and then crashes on the first message. So we skip messages
+ * that arrive during a wait. job_run_details only keeps the last one anyway.
+ *
+ * An error is passed on, since it ends the wait and never returns to it.
+ */
+static int
+CronPutMessage(char msgtype, const char *s, size_t len)
+{
+	static bool sending = false;
+	int result;
+
+	if (sending && msgtype != 'E')
+		return 0;
+
+	sending = true;
+	result = QueuePutMessage(msgtype, s, len);
+	sending = false;
+
+	return result;
+}
+
+/*
  * Background worker logic.
  */
 void
@@ -2140,7 +2194,7 @@ CronBackgroundWorker(Datum main_arg)
 
 	shm_mq_set_sender(mq, MyProc);
 	responseq = shm_mq_attach(mq, seg, NULL);
-	pq_redirect_to_shm_mq(seg, responseq);
+	RedirectMessagesToQueue(seg, responseq);
 
 #if (PG_VERSION_NUM < 110000)
 	BackgroundWorkerInitializeConnection(database, username);
